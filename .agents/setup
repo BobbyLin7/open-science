@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+run_step() {
+  local label="$1"
+  shift
+  local start_s="$SECONDS"
+  echo "[orb-setup] ==> ${label}"
+  "$@"
+  echo "[orb-setup] <== ${label} ($((SECONDS - start_s))s)"
+}
+
+install_system_packages() {
+  local required_packages=(
+    libsecret-1-dev
+    libdbus-1-dev
+    bubblewrap
+    xvfb
+  )
+  local missing_packages=()
+  local pkg
+  for pkg in "${required_packages[@]}"; do
+    if ! dpkg-query -W -f='${Status}\n' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then
+      missing_packages+=("$pkg")
+    fi
+  done
+
+  if ((${#missing_packages[@]} == 0)); then
+    echo "[orb-setup] All required apt packages already installed."
+    return 0
+  fi
+
+  echo "[orb-setup] Installing missing apt packages: ${missing_packages[*]}"
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing_packages[@]}"
+}
+
+install_pinned_node() {
+  local node_major
+  node_major="$(tr -d '[:space:]' < "$repo_root/.nvmrc")"
+  if [[ ! "$node_major" =~ ^[0-9]+$ ]]; then
+    echo "[orb-setup] Expected a numeric major version in .nvmrc, got: '${node_major}'" >&2
+    return 1
+  fi
+
+  local arch
+  case "$(uname -m)" in
+    x86_64) arch="x64" ;;
+    aarch64|arm64) arch="arm64" ;;
+    *)
+      echo "[orb-setup] Unsupported architecture: $(uname -m)" >&2
+      return 1
+      ;;
+  esac
+
+  local node_base="$HOME/.local/share/open-science"
+  local node_root="${node_base}/node-v${node_major}"
+  local node_current="${node_base}/node-current"
+  local node_bin="${node_current}/bin"
+
+  if [[ -x "${node_root}/bin/node" ]] && "${node_root}/bin/node" -v | grep -q "^v${node_major}\."; then
+    echo "[orb-setup] Node $("${node_root}/bin/node" -v) already installed at ${node_root}."
+  else
+    local dist_url="https://nodejs.org/dist/latest-v${node_major}.x"
+    local checksum_line expected_sha filename
+    checksum_line="$(curl -fsSL "${dist_url}/SHASUMS256.txt" | grep "linux-${arch}\.tar\.xz$" | head -n 1)"
+    if [[ -z "$checksum_line" ]]; then
+      echo "[orb-setup] Could not find linux-${arch} tarball for Node ${node_major}" >&2
+      return 1
+    fi
+    expected_sha="$(awk '{print $1}' <<<"$checksum_line")"
+    filename="$(awk '{print $2}' <<<"$checksum_line")"
+
+    local tmp_dir
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "${tmp_dir:-}"' RETURN
+
+    echo "[orb-setup] Downloading ${filename}..."
+    curl -fsSL "${dist_url}/${filename}" -o "${tmp_dir}/${filename}"
+    echo "${expected_sha}  ${tmp_dir}/${filename}" | sha256sum -c -
+
+    mkdir -p "$node_base" "${tmp_dir}/extract"
+    tar -xJf "${tmp_dir}/${filename}" -C "${tmp_dir}/extract" --strip-components=1
+    rm -rf "$node_root"
+    mv "${tmp_dir}/extract" "$node_root"
+    rm -rf "$tmp_dir"
+    trap - RETURN
+    echo "[orb-setup] Installed Node $("${node_root}/bin/node" -v) at ${node_root}."
+  fi
+
+  ln -sfn "$node_root" "$node_current"
+
+  # Update current setup process PATH immediately.
+  case ":$PATH:" in
+    *":${node_bin}:"*) ;;
+    *) export PATH="${node_bin}:$PATH" ;;
+  esac
+
+  # Persist Node PATH for login and interactive shells used by Amp and supervised services.
+  local profile_marker="# open-science pinned Node toolchain"
+  local profile_file
+  for profile_file in "$HOME/.bash_profile" "$HOME/.profile" "$HOME/.bashrc"; do
+    touch "$profile_file"
+    if ! grep -Fqx "$profile_marker" "$profile_file"; then
+      cat >> "$profile_file" <<EOF
+
+${profile_marker}
+case ":\$PATH:" in
+  *":${node_bin}:"*) ;;
+  *) export PATH="${node_bin}:\$PATH" ;;
+esac
+EOF
+    fi
+  done
+}
+
+compute_deps_fingerprint() {
+  local files=(
+    package-lock.json
+    build/native-components.json
+    build/native-components-lock.json
+    scripts/prepare-shadcn-patch.mjs
+    scripts/install-native-components.mjs
+    scripts/native-components.mjs
+    scripts/fix-electron-path.cjs
+  )
+  local patch_file
+  while IFS= read -r patch_file; do
+    files+=("$patch_file")
+  done < <(find patches -maxdepth 1 -type f 2>/dev/null | LC_ALL=C sort)
+
+  {
+    printf 'node=%s\n' "$(node -v)"
+    sha256sum "${files[@]}"
+  } | sha256sum | awk '{print $1}'
+}
+
+install_node_dependencies() {
+  echo "[orb-setup] Using node $(node -v) ($(command -v node)), npm $(npm -v)"
+  local fingerprint_file="$repo_root/node_modules/.orb-setup-fingerprint"
+  local expected_fingerprint
+  expected_fingerprint="$(compute_deps_fingerprint)"
+
+  if [[ -d "$repo_root/node_modules" && -f "$fingerprint_file" ]] &&
+    [[ "$(cat "$fingerprint_file")" == "$expected_fingerprint" ]]; then
+    echo "[orb-setup] Dependencies match lockfile and patches; skipping npm ci."
+    if ! node scripts/check-prisma-client.mjs >/dev/null 2>&1; then
+      echo "[orb-setup] Prisma schema changed; regenerating Prisma Client."
+      npx prisma generate
+    fi
+    npm run build:packages
+    return 0
+  fi
+
+  npm ci --no-audit --no-fund
+  printf '%s\n' "$expected_fingerprint" > "$fingerprint_file"
+}
+
+install_playwright_browser() {
+  npx playwright install chromium --only-shell
+}
+
+setup_env_file() {
+  if [[ ! -f "$repo_root/.env" && -f "$repo_root/.env.example" ]]; then
+    cp -- "$repo_root/.env.example" "$repo_root/.env"
+    echo "[orb-setup] Created .env from .env.example."
+  fi
+}
+
+run_step "Install system packages" install_system_packages
+run_step "Install pinned Node.js toolchain" install_pinned_node
+run_step "Install npm dependencies and build local packages" install_node_dependencies
+run_step "Install Playwright Chromium headless shell" install_playwright_browser
+run_step "Ensure .env file exists" setup_env_file
+
+echo "[orb-setup] Setup complete."

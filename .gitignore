@@ -123,3 +123,6 @@ blob-report/
 
 # Local scratch files
 tmp/
+
+# Amp orb portal metadata
+.amp/portals/*
