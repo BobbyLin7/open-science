@@ -8,6 +8,8 @@ import {
 } from '../skills/runtime-mcp-server'
 import { describe, expect, it, vi } from 'vitest'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { readFileSync } from 'node:fs'
 import {
   chmod,
@@ -2041,6 +2043,225 @@ it.each(['normal', 'delete failed', 'recovery pending'] as const)(
     }
   }
 )
+
+it('reuses a warmed OpenCode runtime and keeps its provider bridge alive across delegations', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-opencode-transport-pool-'))
+  const configHome = join(dataRoot, 'provider-config')
+  const configRoot = join(configHome, 'opencode')
+  await mkdir(configRoot, { recursive: true })
+  const providerId = 'open-science-transport-test'
+  const envName = 'OPENCODE_APP_API_KEY_TEST'
+
+  const startProviderBridge = async (
+    name: string
+  ): Promise<Readonly<{ url: string; token: string; close(): Promise<void> }>> => {
+    const token = `bridge-token-${name}`
+    const server = createServer((request, response) => {
+      if (request.headers.authorization !== `Bearer ${token}`) {
+        response.writeHead(401, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ error: 'unauthorized' }))
+        return
+      }
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: name } }] }))
+    })
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => resolve())
+    })
+    const address = server.address() as AddressInfo
+    return {
+      url: `http://127.0.0.1:${address.port}`,
+      token,
+      close: () =>
+        new Promise<void>((resolve) => {
+          if (!server.listening) {
+            resolve()
+            return
+          }
+          server.close(() => resolve())
+          server.closeAllConnections?.()
+        })
+    }
+  }
+
+  const createDelegation = async (
+    name: string,
+    identity: string
+  ): Promise<{
+    claim: ReturnType<ReturnType<typeof createDelegateExecutionBackendLease>['claim']>
+    lease: ReturnType<typeof createDelegateExecutionBackendLease>
+    release: ReturnType<typeof vi.fn>
+    bridge: Readonly<{ url: string; token: string; close(): Promise<void> }>
+  }> => {
+    const bridge = await startProviderBridge(name)
+    const release = vi.fn(async () => bridge.close())
+    const config = {
+      ...JSON.parse(safeOpenCodeConfig),
+      model: `${providerId}/admitted-model`,
+      provider: {
+        [providerId]: {
+          npm: '@ai-sdk/openai-compatible',
+          options: {
+            baseURL: `${bridge.url}/v1`,
+            apiKey: `{env:${envName}}`
+          },
+          models: { 'admitted-model': { name: 'Admitted Model' } }
+        }
+      }
+    }
+    const admitted: ResolvedAgentBackend = {
+      ...backend('opencode'),
+      env: {
+        ...backend('opencode').env,
+        XDG_CONFIG_HOME: configHome,
+        [envName]: bridge.token
+      },
+      opencodeConfigFiles: [
+        { path: join(configRoot, 'opencode.json'), content: JSON.stringify(config) }
+      ],
+      providerTransportLease: { setTarget: () => true, release },
+      providerTransportCache: { identity, ephemeralEnvNames: [envName] }
+    }
+    const lease = createDelegateExecutionBackendLease(admitted)
+    const claim = lease.claim()
+    // Durable admission releases its own reference; the Attempt owns only the returned claim.
+    await lease.release()
+    return { claim, lease, release, bridge }
+  }
+
+  let runtimeCreations = 0
+  let sessionCount = 0
+  const runtimeBackends: ResolvedAgentBackend[] = []
+  const providerStatuses: number[] = []
+  const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
+    runtimeCreations += 1
+    const fixed = options.fixedBackend!
+    runtimeBackends.push(fixed)
+    return {
+      createSession: async () => {
+        sessionCount += 1
+        return { sessionId: `transport-session-${sessionCount}` }
+      },
+      sendAppContinuation: async (request: { sessionId: string }) => {
+        const file = fixed.opencodeConfigFiles?.find(({ path }) => path.endsWith('opencode.json'))
+        if (!file) throw new Error('Pooled OpenCode config is missing.')
+        const provider = JSON.parse(file.content).provider[providerId]
+        const response = await fetch(`${provider.options.baseURL}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${fixed.env[envName]}`,
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify({ model: 'admitted-model', messages: [] })
+        })
+        providerStatuses.push(response.status)
+        if (!response.ok) throw new Error(`Provider bridge failed with ${response.status}`)
+        options.delegateSessions
+          ?.lookup(request.sessionId)
+          ?.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+        return { stopReason: 'end_turn' }
+      },
+      deleteSession: async () => undefined,
+      cancelPrompt: async () => undefined,
+      setPermissionProfile: async () => undefined,
+      respondToPermission: async () => undefined,
+      respondTaskPermission: async () => false,
+      shutdownForQuit: async () => ({ reaped: true })
+    } as never
+  })
+
+  const bridges: Array<{ close(): Promise<void> }> = []
+  try {
+    const first = await createDelegation('first', 'stable-identity')
+    bridges.push(first.bridge)
+    const second = await createDelegation('second', 'stable-identity')
+    bridges.push(second.bridge)
+    const rotated = await createDelegation('rotated', 'rotated-identity')
+    bridges.push(rotated.bridge)
+    const frameworks = createProductionDelegatedFrameworkRuntime({
+      capacity: 2,
+      dataRoot,
+      shareDelegateRuntimes: true,
+      runtime: { settingsService: {} } as never,
+      notebookRpcServer: () =>
+        ({
+          issueDelegatedNotebookConnection: async () => ({
+            endpoint: 'http://127.0.0.1:1',
+            token: 'notebook',
+            release: () => undefined,
+            revoke: async () => undefined
+          })
+        }) as never,
+      readSession: async () => delegatedSession('opencode')
+    })
+    const selected = await frameworks.forSession(session('opencode'))
+    const run = async (
+      delegation: Awaited<ReturnType<typeof createDelegation>>,
+      attemptId: string
+    ): Promise<void> => {
+      const workspace = join(dataRoot, attemptId)
+      await mkdir(workspace, { recursive: true })
+      const reservation = await selected.execution.reserve(1)
+      const running = selected.execution.run(
+        {
+          session: { projectId: 'project-1', sessionId: 'session-opencode' },
+          frameId: 'child-frame',
+          attemptId,
+          runtimeSegmentId: `segment-${attemptId}`,
+          executionModel: {
+            frameworkId: 'opencode',
+            providerId,
+            backendId: `opencode:${providerId}`,
+            modelRoute: 'opencode-openai',
+            model: 'admitted-model',
+            reasoningEffort: 'default'
+          },
+          executionBackend: delegation.claim.backend,
+          executionBackendLease: delegation.lease,
+          task: 'Investigate',
+          inputs: [],
+          workspaceCwd: workspace,
+          continuation: false
+        },
+        reservation.slotIds[0]
+      )
+      try {
+        await expect(running.completion).resolves.toMatchObject({ status: 'completed' })
+      } finally {
+        await delegation.claim.release()
+      }
+    }
+
+    await run(first, 'transport-attempt-a')
+    expect(runtimeCreations).toBe(1)
+    expect(providerStatuses).toEqual([200])
+    // The pooled process still points at the first bridge after the first Attempt settles.
+    expect(first.release).not.toHaveBeenCalled()
+
+    await run(second, 'transport-attempt-b')
+    expect(runtimeCreations).toBe(1)
+    expect(providerStatuses).toEqual([200, 200])
+    expect(runtimeBackends[0]!.env[envName]).toBe(first.claim.backend.env[envName])
+    // The second delegation's own bridge was never needed and is released with its admission.
+    expect(second.release).toHaveBeenCalledOnce()
+
+    await run(rotated, 'transport-attempt-c')
+    expect(runtimeCreations).toBe(2)
+    expect(providerStatuses).toEqual([200, 200, 200])
+    expect(runtimeBackends[1]!.env[envName]).toBe(rotated.claim.backend.env[envName])
+    // A real credential change creates a distinct pooled runtime, which retains its own bridge.
+    expect(rotated.release).not.toHaveBeenCalled()
+
+    await frameworks.shutdown()
+    expect(first.release).toHaveBeenCalledOnce()
+    expect(rotated.release).toHaveBeenCalledOnce()
+  } finally {
+    spy.mockRestore()
+    await Promise.all(bridges.map((bridge) => bridge.close()))
+    await rm(dataRoot, { recursive: true, force: true })
+  }
+})
 
 it('shares one pooled OpenCode runtime for Attempts with the same Specialist Skill scope', async () => {
   const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-opencode-pooled-specialist-'))

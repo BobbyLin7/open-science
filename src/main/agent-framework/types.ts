@@ -386,6 +386,15 @@ export type ResolvedAgentBackend = {
     authorization: string
     version?: 2
   }
+  // Stable identity of an OpenCode loopback provider transport generation. Shared delegated runtimes
+  // key on this instead of the generation's dynamic bridge address/token, which change on every
+  // resolution even when the provider configuration is identical.
+  providerTransportCache?: Readonly<{
+    identity: string
+    // Environment variables that carry this generation's loopback credentials rather than stable
+    // app configuration. The shared runtime key omits their values.
+    ephemeralEnvNames: readonly string[]
+  }>
   // A bridged backend owns one reference to its local loopback bridge. Runtime teardown releases it;
   // reviewer sessions register their Codex prompt_cache_key here so routing never depends on content.
   responsesTransportLease?: {

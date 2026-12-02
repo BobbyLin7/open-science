@@ -115,7 +115,7 @@ const opencodeOutputLimit = (provider: ResolvedProvider): number =>
     provider.contextWindow ?? Infinity
   )
 
-const opencodeApiKeyEnv = (provider: ResolvedProvider): string =>
+export const opencodeApiKeyEnv = (provider: ResolvedProvider): string =>
   provider.agentProviderId
     ? `${OPENCODE_API_KEY_ENV}_${provider.agentProviderId.replace(/[^a-zA-Z0-9]/g, '_').toUpperCase()}`
     : OPENCODE_API_KEY_ENV

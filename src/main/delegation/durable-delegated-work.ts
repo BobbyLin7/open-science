@@ -65,6 +65,7 @@ import {
   type DelegateCapacityReservation,
   type DelegateExecution,
   type DelegateExecutionBackendClaim,
+  type DelegateExecutionBackendLease,
   type DelegateExecutionInput,
   type DelegateMessageAcceptanceEvidence
 } from './execution-port'
@@ -165,7 +166,8 @@ const createDurableDelegatedWork = (
     continuation = false,
     executionBackendClaim?: DelegateExecutionBackendClaim,
     permissionPrompts?: 'none',
-    executionIntent?: NotebookExecutionIntent
+    executionIntent?: NotebookExecutionIntent,
+    executionBackendLease?: DelegateExecutionBackendLease
   ): Readonly<{
     completion: Promise<void>
     established: Promise<void>
@@ -252,6 +254,7 @@ const createDurableDelegatedWork = (
           runtimeSegmentId,
           executionModel: attempt.executionModel!,
           ...(executionBackendClaim ? { executionBackend: executionBackendClaim.backend } : {}),
+          ...(executionBackendLease ? { executionBackendLease } : {}),
           task,
           inputs: child.inputs,
           ...(workspace ? { workspaceCwd: workspace.cwd } : {}),
@@ -915,7 +918,8 @@ const createDurableDelegatedWork = (
         false,
         claims[index],
         caller.permissionPrompts,
-        notebookExecutionIntent(caller)
+        notebookExecutionIntent(caller),
+        executionModelAdmission.backendLease
       )
     )
     const completions = launches.map(({ completion }) => completion)

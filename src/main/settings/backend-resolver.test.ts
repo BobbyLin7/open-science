@@ -1493,6 +1493,10 @@ describe('AgentBackendResolver configured and explicit targets', () => {
       JSON.stringify(['opencode', 'provider-b', 'model-b'])
     )
     expect(backend.sessionModel).toBe(`${providerAId}/model-a`)
+    expect(backend.providerTransportCache?.identity).toMatch(/^[a-f0-9]{64}$/)
+    expect(backend.providerTransportCache?.ephemeralEnvNames).toContain(
+      `OPENCODE_APP_API_KEY_${providerAId.replace(/[^a-zA-Z0-9]/g, '_').toUpperCase()}`
+    )
     expect(opencodeConfig?.content).toContain(providerAId)
     expect(opencodeConfig?.content).toContain(providerBId)
     expect(JSON.stringify(backend)).not.toContain('plain:provider-a-key-ref')

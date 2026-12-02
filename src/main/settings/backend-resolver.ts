@@ -921,7 +921,10 @@ export class AgentBackendResolver {
               }
             }),
         responsesTransportLease: responsesConnection?.lease,
-        providerTransportLease: transport.providerTransportLease
+        providerTransportLease: transport.providerTransportLease,
+        ...(transport.providerTransportCache
+          ? { providerTransportCache: transport.providerTransportCache }
+          : {})
       }
     } catch (error) {
       await transport.release()

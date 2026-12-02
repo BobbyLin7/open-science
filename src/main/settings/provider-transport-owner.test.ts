@@ -19,6 +19,7 @@ import {
   ChatCompletionsCompatibilityBridge,
   type ChatCompletionsCompatibilityTarget
 } from './chat-completions-compatibility'
+import { opencodeTransportProviderId } from '../agent-framework/opencode'
 
 type ResponsesToChatCompletionsBridgeStub = ReturnType<
   NonNullable<ProviderTransportOwnerOptions['createResponsesToChatCompletionsBridge']>
@@ -1481,6 +1482,56 @@ describe('ProviderTransportOwner generations', () => {
 
     expect(bridges[0]?.close).toHaveBeenCalledTimes(1)
     expect(bridges[1]?.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('derives one stable OpenCode process identity across equivalent transport generations', async () => {
+    const bridges = [makeOpenAiBridge(0), makeOpenAiBridge(1), makeOpenAiBridge(2)]
+    let bridgeIndex = 0
+    const owner = new ProviderTransportOwner({
+      createProtocolForwardingBridge: () => bridges[bridgeIndex++]!
+    })
+    const target = makeTarget()
+    const targetId = 'opencode/provider-a/model-a'
+    const plan = (activeTarget: ProviderRuntimeTarget): BackendRoutePlan => ({
+      ...makePlan({ kind: 'direct' }),
+      modelRoute: 'opencode-openai',
+      providerModelCatalog: [{ provider: activeTarget.provider }],
+      transport: {
+        kind: 'opencode-openai',
+        targets: [{ id: targetId, target: activeTarget }]
+      }
+    })
+
+    const first = await owner.acquire({ activeTarget: target, plan: plan(target) })
+    const second = await owner.acquire({ activeTarget: target, plan: plan(target) })
+    try {
+      expect(first.providerTransportCache?.identity).toMatch(/^[a-f0-9]{64}$/)
+      expect(second.providerTransportCache?.identity).toBe(first.providerTransportCache?.identity)
+      expect(first.providerTransportCache?.ephemeralEnvNames).toEqual([
+        `OPENCODE_APP_API_KEY_${opencodeTransportProviderId('provider-a', 'model-a')
+          .replace(/[^a-zA-Z0-9]/g, '_')
+          .toUpperCase()}`
+      ])
+
+      const rotatedTarget: ProviderRuntimeTarget = {
+        ...target,
+        provider: { ...target.provider, key: 'rotated-provider-key' }
+      }
+      const rotated = await owner.acquire({
+        activeTarget: rotatedTarget,
+        plan: plan(rotatedTarget)
+      })
+      try {
+        expect(rotated.providerTransportCache?.identity).not.toBe(
+          first.providerTransportCache?.identity
+        )
+      } finally {
+        await rotated.release()
+      }
+    } finally {
+      await first.release()
+      await second.release()
+    }
   })
 
   it('uses TokenHub x-api-key authentication for OpenCode Anthropic traffic', async () => {

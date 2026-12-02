@@ -1,5 +1,5 @@
 import { harnessFramework } from '../agent-framework/harness'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { isLoopbackProviderBaseUrl } from '@aipoch/providers/transport'
 import {
   isCodexSubscriptionProvider,
@@ -32,7 +32,7 @@ import {
   type ResolvedAgentBackend
 } from '../agent-framework'
 import { resolveResponsesBaseUrl } from '../agent-framework/codex'
-import { opencodeTransportProviderId } from '../agent-framework/opencode'
+import { opencodeApiKeyEnv, opencodeTransportProviderId } from '../agent-framework/opencode'
 import { piModelId } from '../agent-framework/pi'
 import { netFetchStandard } from '../network-fetch'
 import { MessagesBridge, type MessagesBridgeTarget } from './messages-bridge'
@@ -151,6 +151,7 @@ type ProviderTransportGeneration = Readonly<{
   providerConfiguration?: AgentProviderConfiguration
   messagesBridgeLease?: NonNullable<ResolvedAgentBackend['messagesBridgeLease']>
   providerTransportLease?: NonNullable<ResolvedAgentBackend['providerTransportLease']>
+  providerTransportCache?: NonNullable<ResolvedAgentBackend['providerTransportCache']>
   release: () => Promise<void>
 }>
 
@@ -978,6 +979,34 @@ class ProviderTransportOwner {
       }
       if (!activeProvider)
         throw new Error('The active OpenCode transport target was not registered.')
+      // The loopback address and token differ on every acquisition, but the provider/model/credential
+      // configuration behind them is the process configuration that matters. Hash only that stable
+      // input so equivalent delegations can share one warmed runtime.
+      const identity = createHash('sha256')
+        .update(
+          JSON.stringify({
+            kind: transport.kind,
+            modelRoute: input.plan.modelRoute,
+            activeTarget: input.activeTarget,
+            targets: transport.targets.map(({ id, target, reasoningEffort, reasoningEfforts }) => ({
+              id,
+              target,
+              ...(reasoningEffort ? { reasoningEffort } : {}),
+              ...(reasoningEfforts ? { reasoningEfforts } : {})
+            })),
+            providerModelCatalog: input.plan.providerModelCatalog
+          })
+        )
+        .digest('hex')
+      const ephemeralEnvNames = [
+        ...new Set(
+          catalog.flatMap(({ provider }) => (provider.key ? [opencodeApiKeyEnv(provider)] : []))
+        )
+      ]
+      const providerTransportCache = Object.freeze({
+        identity,
+        ephemeralEnvNames: Object.freeze(ephemeralEnvNames)
+      })
       let released = false
       const release = async (): Promise<void> => {
         if (released) return
@@ -999,6 +1028,7 @@ class ProviderTransportOwner {
           },
           release
         },
+        providerTransportCache,
         release
       })
     } catch (error) {

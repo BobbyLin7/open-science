@@ -556,6 +556,10 @@ describe('durable delegated work', () => {
       backend,
       backend
     ])
+    expect(execution.controls().map(({ input }) => input.executionBackendLease)).toEqual([
+      backendLease,
+      backendLease
+    ])
     expect(execution.controls().map(({ input }) => input.executionModel)).toEqual([
       expect.objectContaining({
         providerId: 'provider-b',

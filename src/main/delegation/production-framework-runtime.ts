@@ -17,7 +17,6 @@ import {
   type PermissionProfileId
 } from '../../shared/permission-profiles'
 import {
-  releaseResolvedAgentBackendLeases,
   type AgentModelConfig,
   type AgentProcessSpawner,
   type ResolvedAgentBackend,
@@ -37,7 +36,12 @@ import type {
   PreparedDelegateExecution
 } from './acp-execution'
 import { DelegateRuntimePool } from './delegate-runtime-pool'
-import type { DelegateExecutionInput } from './execution-port'
+import { createDelegateExecutionBackendLease } from './execution-backend-lease'
+import type {
+  DelegateExecutionBackendClaim,
+  DelegateExecutionBackendLease,
+  DelegateExecutionInput
+} from './execution-port'
 import {
   prepareOpenCodeRuntime,
   type PreparedOpenCodeRuntime
@@ -100,6 +104,8 @@ type SharedOpenCodeRuntimeConfig = Readonly<{
   projectId: string
   sessionId: string
   frameworkId: string
+  /** Admission lease retained until this pooled runtime is disposed. */
+  backendLease?: DelegateExecutionBackendLease
   /** Pooled Attempts with the same Specialist Skill scope share one prepared configuration. */
   specialist?: SharedSpecialistScope
 }>
@@ -131,6 +137,25 @@ const canonicalSessionOptions = (value: unknown): unknown => {
   )
 }
 
+// A pooled runtime's provider transport is fixed at process start. Ignore a new generation's loopback
+// details (removed from env above and from the `provider` block here) while retaining the stable
+// transport identity, which changes with real provider/model/credential configuration.
+const sharedRuntimeConfigContent = (
+  content: string,
+  transport: ResolvedAgentBackend['providerTransportCache']
+): unknown => {
+  if (!transport) return content
+  try {
+    const parsed: unknown = JSON.parse(content)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return content
+    const rest = { ...(parsed as Record<string, unknown>) }
+    delete rest.provider
+    return canonicalSessionOptions(rest)
+  } catch {
+    return content
+  }
+}
+
 const sharedOpenCodeRuntimeKey = (
   backend: ResolvedAgentBackend,
   session: Readonly<{ projectId: string; sessionId: string }>,
@@ -147,9 +172,17 @@ const sharedOpenCodeRuntimeKey = (
           args[index - 1] !== '--hostname'
       )
     : args
-  const processEnv = Object.entries(backend.env).filter(
-    ([name]) => !ownsUsageListener || name !== 'OPENCODE_SERVER_PASSWORD'
-  )
+  const transport = backend.providerTransportCache
+  const ephemeralEnvNames = new Set(transport?.ephemeralEnvNames ?? [])
+  const processEnv: Array<readonly [string, unknown]> = Object.entries(backend.env)
+    .filter(
+      ([name]) =>
+        (!ownsUsageListener || name !== 'OPENCODE_SERVER_PASSWORD') && !ephemeralEnvNames.has(name)
+    )
+    .map(([name, value]): readonly [string, unknown] => [
+      name,
+      name === 'OPENCODE_CONFIG_CONTENT' ? sharedRuntimeConfigContent(value, transport) : value
+    ])
   return createHash('sha256')
     .update(
       JSON.stringify({
@@ -164,7 +197,11 @@ const sharedOpenCodeRuntimeKey = (
         sessionOptions: canonicalSessionOptions(backend.sessionOptions ?? {}),
         proxyEnvironmentMode: backend.proxyEnvironmentMode,
         majorVersion: backend.opencodeMajorVersion,
-        files: (backend.opencodeConfigFiles ?? []).map((file) => [file.path, file.content]),
+        providerTransportIdentity: transport?.identity,
+        files: (backend.opencodeConfigFiles ?? []).map((file) => [
+          file.path,
+          sharedRuntimeConfigContent(file.content, transport)
+        ]),
         projectId: session.projectId,
         sessionId: session.sessionId,
         ...(specialist
@@ -268,6 +305,9 @@ const createProductionDelegatedFrameworkRuntime = (
           onDisposeError: (_key, error) =>
             log.warn('Shared delegate runtime cleanup failed.', diagnosticErrorFields(error)),
           async create(key, config) {
+            // The pooled process keeps using this admission's loopback bridge after the Attempt that
+            // created it settles. Retain one claim until the entry itself is disposed.
+            const retainedBackend = config.backendLease?.claim()
             let prepared: PreparedOpenCodeRuntime | undefined
             const releasePreparation = async (): Promise<void> => {
               prepared?.dispose()
@@ -345,11 +385,19 @@ const createProductionDelegatedFrameworkRuntime = (
                       'Shared delegate runtime process cleanup could not be confirmed.'
                     )
                   for (const release of storeReleases) release()
-                  await releasePreparation()
+                  try {
+                    await releasePreparation()
+                  } finally {
+                    await retainedBackend?.release()
+                  }
                 }
               }
             } catch (error) {
-              await releasePreparation()
+              try {
+                await releasePreparation()
+              } finally {
+                await retainedBackend?.release()
+              }
               throw error
             }
           }
@@ -468,12 +516,27 @@ const createProductionDelegatedFrameworkRuntime = (
         if (!input.executionBackend && !resolveAdmitted) {
           throw new Error('Admitted delegated backend resolution is unavailable.')
         }
-        const releaseResolvedBackend = input.executionBackend === undefined
-        const backend =
-          input.executionBackend ??
-          (await resolveAdmitted!.call(options.runtime.settingsService, input.executionModel))
+        let resolvedBackendClaim: DelegateExecutionBackendClaim | undefined
+        let backendLease = input.executionBackendLease
+        let backend: ResolvedAgentBackend
+        if (input.executionBackend) {
+          backend = input.executionBackend
+        } else {
+          const resolved = await resolveAdmitted!.call(
+            options.runtime.settingsService,
+            input.executionModel
+          )
+          // A continuation resolves its own backend; keep it in the same lease shape as admission so
+          // a pooled runtime can retain the bridge after this Attempt settles.
+          const lease = createDelegateExecutionBackendLease(resolved)
+          backendLease = lease
+          resolvedBackendClaim = lease.claim()
+          // The Attempt owns the claim; release the admission reference exactly as delegateOnce does.
+          await lease.release()
+          backend = resolvedBackendClaim.backend
+        }
         if (backend.framework.id !== frameworkId) {
-          if (releaseResolvedBackend) await releaseResolvedAgentBackendLeases(backend)
+          await resolvedBackendClaim?.release()
           throw new Error('Resolved delegated backend changed framework during admission.')
         }
         const runtimeHome = join(
@@ -536,6 +599,7 @@ const createProductionDelegatedFrameworkRuntime = (
                 projectId: input.session.projectId,
                 sessionId: input.session.sessionId,
                 frameworkId,
+                ...(backendLease ? { backendLease } : {}),
                 ...(specialistScope ? { specialist: specialistScope } : {})
               }
             : undefined
@@ -733,7 +797,7 @@ const createProductionDelegatedFrameworkRuntime = (
             },
             async releaseResources() {
               preparedAttempts.delete(input.attemptId)
-              if (releaseResolvedBackend) await releaseResolvedAgentBackendLeases(backend)
+              await resolvedBackendClaim?.release()
             },
             async disposeResources() {
               ownership.assertClear({ ...input.session, attemptId: input.attemptId })
@@ -796,7 +860,7 @@ const createProductionDelegatedFrameworkRuntime = (
           if (frameworkId !== 'opencode') await preparedSkills?.dispose().catch(() => undefined)
           openCodeRuntime?.dispose()
           preparedAttempts.delete(input.attemptId)
-          if (releaseResolvedBackend) await releaseResolvedAgentBackendLeases(backend)
+          await resolvedBackendClaim?.release()
           try {
             await removeRuntimeHome()
           } catch {

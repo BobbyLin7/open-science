@@ -94,6 +94,9 @@ type DelegateExecutionInput = Readonly<{
   // Admission-only capability. It is never persisted; the durable owner releases it after this
   // Attempt settles, while the production runtime consumes only the lease-free backend view.
   executionBackend?: ResolvedAgentBackend
+  // Admission-owned backend lease. A shared runtime may retain one claim so its provider bridge
+  // lives exactly as long as the pooled process, independent of this Attempt.
+  executionBackendLease?: DelegateExecutionBackendLease
   task: string
   inputs: readonly string[]
   workspaceCwd?: string
