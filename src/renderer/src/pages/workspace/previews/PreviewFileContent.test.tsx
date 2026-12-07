@@ -756,8 +756,9 @@ describe('PreviewFileContent', () => {
       await act(async () => button.click())
       expect(save).toHaveBeenCalledExactlyOnceWith(
         source === 'local'
-          ? { source, path: item.path, suggestedName: item.name }
+          ? { source, path: item.path, suggestedName: item.name, compactResearchFilm: true }
           : {
+              compactResearchFilm: true,
               source,
               projectId: 'project-1',
               fileId: 'file-1',
@@ -1561,6 +1562,28 @@ describe('PreviewFileContent', () => {
     expect(container.querySelector('[aria-label="Next preview page"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="source-line-number"]')).not.toBeNull()
     expect(container.querySelector('[aria-label="Structure preview of large.mol"]')).toBeNull()
+  })
+
+  it.each([
+    ['open-science-preview://film/player.html', 'allow-scripts allow-same-origin'],
+    ['/preview/film/player.html', 'allow-scripts']
+  ])('embeds a published scene film in the existing panel at %s', async (url, sandbox) => {
+    vi.mocked(window.api.previewResources.acquire).mockResolvedValueOnce({
+      id: 'film',
+      url,
+      size: 300,
+      version: 1,
+      mimeType: 'text/html',
+      sceneFilmPlayer: true
+    })
+    await renderFile(createFileItem({ format: 'html', name: 'player.html' }))
+    const frame = container.querySelector('iframe')
+    expect(frame?.getAttribute('src')).toBe(url)
+    expect(frame?.getAttribute('sandbox')).toBe(sandbox)
+    expect(frame?.hasAttribute('allowfullscreen')).toBe(true)
+    expect(registerPreviewFrameSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ frameUrl: url, enabled: true })
+    )
   })
 
   it('renders HTML from a managed stream inside a script sandbox', async () => {

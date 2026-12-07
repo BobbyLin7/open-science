@@ -53,17 +53,17 @@
 
 > Ce document est une traduction de `README.md` en anglais. En cas de divergence, la [version anglaise](../../README.md) fait foi.
 
-### 💡 AIPOCH Open-Science v1.4.0 — Nouveautés
+### 💡 AIPOCH Open-Science v1.4.2 — Nouveautés
 
-_29 novembre 2026_
+_4 décembre 2026_
 
-- **Un assistant de premier démarrage repensé** : Les nouvelles installations s'ouvrent sur une animation de bienvenue, puis vous guident pour connecter un fournisseur et, en option, un paramétrage avancé, jusqu'à une confirmation prête à l'exploration.
-- **Retrouvez vos sessions plus vite** : La barre latérale des sessions gagne des commandes réduire/développer tout, un tri par dernière mise à jour ou par titre, et une recherche par titre dans les longs projets.
-- **Un lecteur PDF plus rapide et plus complet** : Recherchez le texte sélectionné avec Cmd/Ctrl+F — même à cheval sur plusieurs lignes — avec un rendu plus rapide des pages denses, et des figures ainsi que la gestion des modèles via l'accès web à distance.
-- **Des destinations de modèles partagées avec les Notebooks** : Un fournisseur personnalisé enregistré avec une URL de base HTTP distante peut désormais donner au code du Notebook l'accès à la même destination, avec un avertissement sur le texte en clair et une révocation explicite.
-- **Des sessions et des mises à jour plus stables** : Les Notebooks récupèrent alors qu'un nettoyage précédent est encore en attente, les modèles Anthropic découverts indiquent à nouveau leurs fenêtres de contexte, et les notifications de mise à jour ne se cachent plus sous la barre de titre Windows.
+- **Corriger l'Agent pendant son exécution** : « Envoyer maintenant » transmet un suivi à l'Agent intégré alors qu'un tour est encore en cours, si bien qu'une correction arrive avant la poursuite du tour.
+- **Réessayer un tour échoué sans nouvelle branche** : réessayer le dernier tour en échec poursuit la conversation et le message d'origine, en conservant les sorties précédentes, le diagnostic de l'échec et le brouillon non envoyé.
+- **Une place de marché de compétences du team** : parcourez, prévisualisez, installez et mettez à jour les compétences publiées par votre team, et partagez une compétence locale en retour.
+- **Les points de l'équipe dans l'historique des appels** : lorsqu'un modèle est servi par un serveur Team, les points consommés par chaque appel — et par le tour entier — s'affichent au pied du message et dans la boîte de dialogue de la fenêtre de contexte.
+- **Lab devient Team** : la fonctionnalité d'équipe est renommée dans la navigation, les sélecteurs de modèles et les paramètres ; les serveurs, cas et compétences existants continuent de fonctionner.
 
-[Notes complètes v1.4.0](https://github.com/aipoch/open-science/releases/tag/v1.4.0)
+[Notes complètes v1.4.2](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 

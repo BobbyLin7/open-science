@@ -886,6 +886,7 @@ async function startDesktop(): Promise<void> {
     'sessions:list',
     'sessions:load-all',
     'sessions:load-one',
+    'sessions:load-history-page',
     'sessions:list-runtime-terminal-failures',
     'projects:list',
     'projects:list-deletion-cleanup',
@@ -2295,13 +2296,11 @@ async function startDesktop(): Promise<void> {
           macBundle,
           macCache,
           () =>
-            inspectInstallationAvailability(
-              {
-                installationRoot: installationRootForEntry(backendPaths.entry),
-                allowedProcessIds: allowedInstallationProcessIds
-              },
-              AbortSignal.timeout(10_000)
-            ),
+            inspectInstallationAvailability({
+              installationRoot: installationRootForEntry(backendPaths.entry),
+              allowedProcessIds: allowedInstallationProcessIds,
+              requireIdle: true
+            }),
           macSparkle
         )
         if (stage) {

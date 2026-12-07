@@ -53,17 +53,17 @@
 
 > Dieses Dokument ist eine Übersetzung der englischen `README.md`. Bei Abweichungen ist die [englische Version](../../README.md) maßgeblich.
 
-### 💡 AIPOCH Open-Science v1.4.0 — Neuerungen
+### 💡 AIPOCH Open-Science v1.4.2 — Neuerungen
 
-_29. November 2026_
+_4. Dezember 2026_
 
-- **Eine erneuerte Ersteinrichtung**: Neue Installationen öffnen sich mit einer Willkommensanimation und führen durch das Verbinden eines Providers und eine optionale erweiterte Einrichtung bis zu einer startklaren Bestätigung.
-- **Sitzungen schneller finden**: Die Sitzungsseitenleiste erhält Alle ein-/ausklappen, Sortierung nach letzter Aktualisierung oder Titel sowie eine Titelsuche in langen Projekten.
-- **Ein schnellerer, leistungsfähigerer PDF-Reader**: Den markierten Text mit Cmd/Ctrl+F durchsuchen — auch über Zeilenumbrüche hinweg — mit schnellerem Rendern dichter Seiten sowie Abbildungen und Modellverwaltung über den Remote-Webzugriff.
-- **Geteilte Modellziele für Notebooks**: Ein gespeicherter benutzerdefinierter Provider mit einer Remote-HTTP-Basis-URL kann nun Notebook-Code Zugriff auf dasselbe Ziel gewähren — mit Klartext-Warnhinweis und ausdrücklichem Widerruf.
-- **Stabilere Sitzungen und Updates**: Notebooks erholen sich, während eine frühere Bereinigung noch aussteht, erkannte Anthropic-Modelle melden wieder ihre Kontextfenster, und Update-Hinweise verbergen sich nicht mehr hinter der Windows-Titelleiste.
+- **Den Agenten während der Ausführung korrigieren**: „Jetzt senden" übergibt einen Nachtrag an den integrierten Agenten, während eine Interaktion noch läuft, sodass eine Korrektur ankommt, bevor die Interaktion weiterläuft.
+- **Fehlgeschlagene Interaktion ohne neuen Branch erneut versuchen**: Ein erneuter Versuch der letzten fehlgeschlagenen Interaktion setzt die ursprüngliche Unterhaltung und Nachricht fort und behält die bisherigen Ausgaben, die Fehlerdiagnose und den nicht gesendeten Entwurf.
+- **Ein Fähigkeiten-Marktplatz für Ihr Team**: Die von Ihrem Team veröffentlichten Fähigkeiten lassen sich ansehen, in der Vorschau prüfen, installieren und aktualisieren; lokale Fähigkeiten lassen sich zurück an Ihr Team teilen.
+- **Teampunkte im Aufrufverlauf**: Wird ein Modell von einem Team-Server bereitgestellt, zeigen die Nachrichtenfußzeile und der Dialog zum Kontextfenster die Punkte, die jeder Aufruf und die gesamte Interaktion verbraucht haben.
+- **Lab heißt jetzt Team**: Die Funktion Team ist in Navigation, Modellauswahl und Einstellungen umbenannt; bestehende Server, Fälle und Fähigkeiten funktionieren weiterhin.
 
-[Vollständige Versionshinweise v1.4.0](https://github.com/aipoch/open-science/releases/tag/v1.4.0)
+[Vollständige Versionshinweise v1.4.2](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 

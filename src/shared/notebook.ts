@@ -109,6 +109,13 @@ export type NotebookBackgroundRunResult = Readonly<{
   followUpDelivery?: 'pending' | 'suppressed' | 'committed'
 }>
 
+export type DirectNotebookExecutionStatus = Readonly<{
+  requestId: string
+  status: 'starting' | 'waiting_for_user' | 'failed' | 'unconfirmed'
+  interactionId?: string
+  code?: 'notebook_review_declined' | 'notebook_execution_admission_failed'
+}>
+
 export type NotebookBackgroundRunErrorDetail = Readonly<{
   code: string
   stage: 'pre-admission' | 'query' | 'cancel'
@@ -820,6 +827,10 @@ export type NotebookSessionRequest = OptionalProjectIdScope & {
   // Main-owned root execution captured at RPC admission; public adapters strip it.
   rootExecutionId?: string
   sessionId: string
+  // External Task callers bind execution and later lookup to the active message branch. The
+  // backend verifies this value against the Session graph; it is never treated as trusted frame
+  // provenance.
+  branchId?: string
   workspaceCwd: string
   provenanceContext?: NotebookRunProvenanceContext
   // Injected only by the authenticated local RPC bridge. Public/renderer adapters strip it.
@@ -939,10 +950,8 @@ export const resolveDataKernelForTab = (
 
 export type ExportNotebookResult =
   | { saved: false }
-  | {
-      saved: true
-      filePath: string
-    }
+  | { saved: true; download?: false; filePath: string }
+  | { saved: true; download: true; file: { name: string; data: string } }
 
 // Targets the data kernel for an export. The renderer passes the active tab's kernel so the
 // resulting .ipynb uses the matching kernelspec and never falls back to "dominant" — that earlier
@@ -951,6 +960,7 @@ export type ExportNotebookResult =
 // most recent data run, or rejects the call when no data run has ever occurred.
 export type ExportNotebookKernelRequest = NotebookSessionRequest & {
   kernel: NotebookKernelKind
+  browserDownload?: boolean
   // Undefined exports the All projection; null selects legacy Runs without Frame attribution.
   agentFrameFilter?: string | null
 }
@@ -959,16 +969,21 @@ export type ExportNotebookKernelRequest = NotebookSessionRequest & {
 // the user picks, with control-plane runs grouped under the data kernel that was active at the time.
 export type ExportNotebookAllRequest = NotebookSessionRequest & {
   agentFrameFilter?: string | null
+  browserDownload?: boolean
 }
 
 export type ExportNotebookAllResult =
   | { saved: false }
   | {
       saved: true
-      // The directory the user picked plus the kernel → file basename map. The renderer uses this to
-      // confirm "saved <count> notebooks to <dir>" in the footer banner.
+      download?: false
       directory: string
       files: Array<{ kernel: 'python' | 'r'; filePath: string }>
+    }
+  | {
+      saved: true
+      download: true
+      files: Array<{ kernel: 'python' | 'r'; name: string; data: string }>
     }
 
 // Starts a streamed code write into a notebook cell.

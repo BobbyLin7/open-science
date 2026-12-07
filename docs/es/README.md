@@ -53,17 +53,17 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.4.0 — Novedades
+### 💡 AIPOCH Open-Science v1.4.2 — Novedades
 
-_29 de noviembre de 2026_
+_4 de diciembre de 2026_
 
-- **Una configuración inicial renovada**: Las nuevas instalaciones se abren con una animación de bienvenida y luego le guían para conectar un proveedor y realizar una configuración avanzada opcional hasta una confirmación de que todo está listo para explorar.
-- **Encuentre sesiones más rápido**: La barra lateral de sesiones gana las opciones de contraer/expandir todo, ordenación por última actualización o por título, y búsqueda por título en proyectos largos.
-- **Un lector de PDF más rápido y capaz**: Busque el texto que seleccionó con Cmd/Ctrl+F —incluso entre saltos de línea—, con renderizado de páginas densas más rápido y figuras más gestión de modelos en el acceso web remoto.
-- **Destinos de modelos compartidos para Notebooks**: Un proveedor personalizado guardado con una URL base HTTP remota ahora puede conceder al código de Notebook acceso al mismo destino, con una advertencia sobre texto sin cifrar y revocación explícita.
-- **Sesiones y actualizaciones más estables**: Los Notebooks se recuperan mientras la limpieza anterior aún está pendiente, los modelos de Anthropic descubiertos vuelven a informar sus ventanas de contexto, y las notificaciones de actualización no quedan ocultas bajo la barra de título de Windows.
+- **Corrija al agente mientras trabaja**: «Enviar ahora» entrega una aclaración al agente integrado mientras un turno sigue en curso, de modo que la corrección llega antes de que el turno continúe.
+- **Reintente un turno fallido sin crear una rama nueva**: reintentar el último turno fallido continúa la conversación y el mensaje originales, conservando las salidas anteriores, el diagnóstico del fallo y el borrador que no se había enviado.
+- **Un mercado de habilidades del team**: explore, previsualice, instale y actualice las habilidades que publica su team, y comparta una habilidad local con su team.
+- **Puntos del equipo en el historial de llamadas**: cuando un modelo lo sirve un servidor de Team, los puntos que consumió cada llamada —y el turno completo— se muestran al pie del mensaje y en el diálogo de la ventana de contexto.
+- **Lab ahora es Team**: la funcionalidad de team cambia de nombre en la navegación, los selectores de modelos y los ajustes; los servidores, los casos y las habilidades existentes siguen funcionando.
 
-[Notas completas v1.4.0](https://github.com/aipoch/open-science/releases/tag/v1.4.0)
+[Notas completas v1.4.2](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 
@@ -241,7 +241,7 @@ R: El paso actual no cumple la condición requerida. Corrija cualquier fila del 
 <details>
 <summary>¿Cómo ejecuto trabajos en un clúster HPC remoto?</summary>
 
-R: **Computación remota (SSH)** permanece siempre habilitada y no necesita activarse en Configuración. Registre un host de cálculo SSH en **Configuración → Conexiones → Cálculo**, hágalo disponible para la sesión actual y utilice lenguaje natural o `/remote-compute-ssh`. Se necesita un host SSH accesible, autenticación válida, permisos sobre los directorios necesarios y el software, las dependencias y los recursos de cálculo que requiera la tarea. Direct SSH no requiere planificador; el modo Slurm exige un entorno Slurm operativo y permiso para enviar trabajos. “Siempre habilitada” se refiere a la habilidad, no a la disponibilidad permanente de cada host registrado.
+R: **Computación remota (SSH)** permanece siempre habilitada y no necesita activarse en Configuración. Registre un host de cálculo SSH en **Configuración → Conexiones → Cálculo**, hágalo disponible para la sesión actual y utilice lenguaje natural o `/remote-compute-ssh`. Se necesita un host SSH accesible, autenticación válida, permisos sobre los directorios necesarios y el software, las dependencias y los recursos de cálculo que requiera la tarea. Direct SSH no requiere planificador; el modo Slurm exige un entorno Slurm operativo y permiso para enviar trabajos. “Siempre habilitado” se refiere a la habilidad, no a la disponibilidad permanente de cada host registrado.
 
 También puede usar Kubernetes, Hugging Face Jobs, Modal y Ray en destinos conectados por usted. Antes de cada envío externo, apruebe el destino, el comando, los recursos y las salidas. Los registros de recuperación permiten retomar la recogida de resultados tras un reinicio; los resultados publicados se abren en Compute Preview. Debe proporcionar las cuentas, el software, los recursos y los permisos; los trabajos en la nube pueden generar cargos.
 
