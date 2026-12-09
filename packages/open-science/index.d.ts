@@ -327,6 +327,7 @@ export type NotebookReadinessCheck = {
 }
 export type NotebookReadiness = {
   platform: string
+  executionMode?: 'standard' | 'protected'
   environment: NotebookReadinessCheck & {
     pythonReady?: boolean
     rReady?: boolean
@@ -334,8 +335,12 @@ export type NotebookReadiness = {
     r?: NotebookReadinessCheck
   }
   dependencies: NotebookReadinessCheck
-  sandbox: NotebookReadinessCheck
+  sandbox: NotebookReadinessCheck & { diagnostics?: readonly string[] }
   memoryPolicy: NotebookReadinessCheck & { source?: string; executionScope?: string }
+}
+export type NotebookProtectionOperation = {
+  operationId: string
+  status: 'preparing' | 'completed' | 'cancelled' | 'failed' | 'unconfirmed'
 }
 export type NotebookEnvironmentOperationTarget = {
   language: 'python' | 'r'
@@ -392,6 +397,8 @@ export type DirectNotebookExecutionStatus = {
   status: 'starting' | 'waiting_for_user' | 'failed' | 'unconfirmed'
   interactionId?: string
   code?: 'notebook_review_declined' | 'notebook_execution_admission_failed'
+  reasonCode?: 'notebook_runtime_selection_required'
+  next?: { action: 'list_notebook_runtimes'; arguments: { language: 'python' | 'r' } }
 }
 
 export type DoctorReport = {
@@ -856,6 +863,14 @@ export type PackageOperation = {
   id: string
   kind: 'export' | 'import' | 'fork'
   state: 'running' | 'awaiting-selection' | 'cancelling' | 'succeeded' | 'cancelled' | 'failed'
+  diagnostic?: {
+    stage: string
+    code: string
+    causeSummary?: string
+    retryable: boolean
+    published: boolean
+  }
+  cleanupPending?: boolean
   session?: { projectId: string; sessionId: string }
   importTarget?: { projectId?: string; projectName?: string }
   sensitiveExportReview?: {
@@ -883,6 +898,8 @@ export type PackageOperation = {
       | 'content-changed'
       | 'export-review-expired'
       | 'invalid-archive'
+      | 'invalid-member-name'
+      | 'ro-crate-mismatch'
       | 'source-unavailable'
       | 'requires-update'
       | 'import-unconfirmed'
@@ -1228,6 +1245,14 @@ export class OpenScienceClient {
     request: NotebookEnvironmentOperationRequest,
     options?: RequestOptions
   ): Promise<NotebookEnvironmentOperation>
+  startNotebookProtectionOperation(
+    operationId: string,
+    options?: RequestOptions
+  ): Promise<NotebookProtectionOperation>
+  getNotebookProtectionOperation(
+    operationId: string,
+    options?: RequestOptions
+  ): Promise<NotebookProtectionOperation>
   getNotebookEnvironmentOperation(
     target: NotebookEnvironmentOperationTarget,
     options?: RequestOptions
@@ -1367,6 +1392,21 @@ export class OpenScienceClient {
     request: { projectId: string; archived: boolean; expectedRevision: number },
     options?: RequestOptions
   ): Promise<Session>
+  generateSessionFilm(
+    request: SessionFilmScope,
+    options?: RequestOptions
+  ): Promise<SessionFilmStatus>
+  getSessionFilm(request: SessionFilmScope, options?: RequestOptions): Promise<SessionFilmStatus>
+  cancelSessionFilm(
+    request: SessionFilmScope & { expectedStartedAt: number },
+    options?: RequestOptions
+  ): Promise<SessionFilmStatus>
+  exportSessionFilm(
+    request: SessionFilmScope & { filmId: string } & (
+        { format: 'html' } | { format: 'mp4'; resolution?: '720p' | '1080p' | '4k' }
+      ),
+    options?: RequestOptions
+  ): Promise<Response>
   getSession(sessionId: string, options?: RequestOptions & { projectId?: string }): Promise<Session>
   getSessionUrl(
     request: { projectId: string; sessionId: string },
@@ -1685,6 +1725,10 @@ export class OpenScienceClient {
   getPackageOperation(
     options?: RequestOptions & { operationId?: string; correlationId?: string }
   ): Promise<PackageOperation | null>
+  retryPackageCleanup(
+    operationId: string,
+    options?: RequestOptions
+  ): Promise<PackageOperation | null>
   respondExportReview(
     request: ExportReviewDecisionRequest,
     options?: RequestOptions
@@ -1824,3 +1868,44 @@ export function connectToOpenScience(options?: {
   requestTimeoutMs?: number
   signal?: AbortSignal
 }): Promise<OpenScienceClient>
+
+export interface SessionFilmScope {
+  sessionId: string
+  projectId?: string
+  branchId?: string
+  mode?: 'research-explanation' | 'operation-replay' | 'scene-video'
+}
+export interface SessionFilmStatus extends SessionFilmScope {
+  projectId: string
+  mode: NonNullable<SessionFilmScope['mode']>
+  progress?: {
+    phase:
+      | 'preparing'
+      | 'writing'
+      | 'loading'
+      | 'voice'
+      | 'alignment'
+      | 'mixing'
+      | 'build'
+      | 'publishing'
+      | 'rendering'
+      | 'encoding'
+      | 'verifying'
+      | 'repairing'
+      | 'completed'
+      | 'cancelled'
+      | 'failed'
+    startedAt: number
+    endedAt?: number
+    completed?: number
+    total?: number
+    completedLines?: number
+    totalLines?: number
+  }
+  filmStep?: number
+  generationBlock?: 'unavailable' | 'empty' | 'awaiting-reply' | 'busy'
+  canResume?: boolean
+  error?: string
+  preflightError?: string
+  result?: { filmId: string; title: string; duration: number }
+}

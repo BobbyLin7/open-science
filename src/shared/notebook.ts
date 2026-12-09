@@ -24,6 +24,9 @@ import type { NotebookRuntimeBindings } from './notebook-runtime'
 import type { OptionalProjectIdScope, ProjectIdScope } from './project-scope'
 
 export const NOTEBOOKS_DIR = 'notebooks'
+export const NOTEBOOK_INPUTS_DIR = 'inputs'
+export const MAX_NOTEBOOK_INPUT_FILENAME_BYTES = 255
+export const NOTEBOOK_INPUT_DIGEST_LENGTH = 64
 export const NOTEBOOK_RUN_FILE = 'run.json'
 // Execution authorization canonicalizes omitted control/shell deadlines to the same defaults used
 // by the MCP schema and process owner. These are runtime constants, not persisted schema fields.
@@ -114,6 +117,11 @@ export type DirectNotebookExecutionStatus = Readonly<{
   status: 'starting' | 'waiting_for_user' | 'failed' | 'unconfirmed'
   interactionId?: string
   code?: 'notebook_review_declined' | 'notebook_execution_admission_failed'
+  reasonCode?: 'notebook_runtime_selection_required'
+  next?: {
+    action: 'list_notebook_runtimes'
+    arguments: { language: NotebookLanguage }
+  }
 }>
 
 export type NotebookBackgroundRunErrorDetail = Readonly<{
@@ -838,6 +846,8 @@ export type NotebookSessionRequest = OptionalProjectIdScope & {
   // Injected only by the authenticated local RPC bridge after resolving the active turn registry.
   // Renderer IPC strips this field before calling the runtime service.
   registeredInputFiles?: NotebookRunInputFile[]
+  // Trusted prior uploads for file observation; recorded only if a read is confirmed.
+  historicalInputCandidates?: NotebookRunInputFile[]
   // Injected only by the authenticated local RPC bridge for a Specialist-bound session. Renderer
   // IPC strips this field together with executionInvocationId; it is never caller authority.
   registeredHelperSkillIds?: string[]
