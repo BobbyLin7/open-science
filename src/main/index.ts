@@ -62,7 +62,7 @@ import { pathToFileURL } from 'node:url'
 import type { InterfaceScaleShortcut } from '../shared/interface-scale'
 import type { DatabaseStartupState } from '../shared/database-startup'
 import { DATABASE_STARTUP_CHANNELS } from '../shared/database-startup'
-import type { SettingsSnapshot } from '../shared/settings'
+import type { SetClosePreferenceRequest, SettingsSnapshot } from '../shared/settings'
 import type { LocalePreferenceSnapshot } from '../shared/locale'
 import {
   acquireCredentialBootstrapLease,
@@ -696,7 +696,8 @@ async function startDesktop(): Promise<void> {
   const { createAppIconController, buildAppIconPreviews } = await import('./app-icon')
   const { createAppTray, refreshAppTrayLocale, refreshAppTrayNavigation, setTrayIconVariant } =
     await import('./tray')
-  const { createDesktopNotificationHandler } = await import('./notifications/electron-wiring')
+  const { canUseMacTaskNotifications, createDesktopNotificationHandler } =
+    await import('./notifications/electron-wiring')
   const { createDesktopAttentionController } = await import('./notifications/desktop-attention')
   const { createDesktopBadgeAdapter, createWindowsBadgeBitmap } =
     await import('./notifications/desktop-badge')
@@ -833,10 +834,17 @@ async function startDesktop(): Promise<void> {
     ...(process.platform === 'darwin' ? { dock: app.dock } : {}),
     onError: reportError
   })
+  let macNotificationsAvailable: boolean | undefined
   const makeNotifications = (): ReturnType<typeof createDesktopNotificationHandler> =>
     createDesktopNotificationHandler({
       delivery: {
         notificationCtor: Notification,
+        nativeAvailable: () =>
+          process.platform !== 'darwin' ||
+          (macNotificationsAvailable ??= canUseMacTaskNotifications(
+            app.isPackaged,
+            process.execPath
+          )),
         liveNotifications: new Set(),
         log: diagnostics.log,
         headless,
@@ -2225,7 +2233,9 @@ async function startDesktop(): Promise<void> {
               ? (await settings()).closePreference
               : undefined,
           set: async (preference) => {
-            await client!.invokeHost('settings:set-close-preference', [preference])
+            await client!.invokeHost('settings:set-close-preference', [
+              { preference } satisfies SetClosePreferenceRequest
+            ])
           }
         },
         translate
