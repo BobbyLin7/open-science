@@ -304,6 +304,153 @@ describe('message body search', () => {
       items: [{ messageId: 'agent' }]
     })
   })
+  it('excludes sessions older than updatedAfter before loading and keeps exact boundaries', async () => {
+    const loadOne = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+      if (sessionId === 'stale')
+        return session('stale', {
+          updatedAt: 99,
+          messages: [{ id: 'stale-hit', role: 'user', content: 'needle stale', createdAt: 99 }]
+        })
+      if (sessionId === 'boundary')
+        return session('boundary', {
+          updatedAt: 100,
+          messages: [
+            { id: 'below', role: 'user', content: 'needle below', createdAt: 99 },
+            { id: 'exact', role: 'user', content: 'needle exact', createdAt: 100 },
+            { id: 'fallback', role: 'user', content: 'needle fallback' }
+          ]
+        })
+      return session('fresh', {
+        updatedAt: 150,
+        messages: [{ id: 'fresh-hit', role: 'user', content: 'needle fresh', createdAt: 120 }]
+      })
+    })
+    const search = createMessageSearch({
+      list: async () => ({
+        sessions: [
+          summary('stale', { updatedAt: 99 }),
+          summary('boundary', { updatedAt: 100 }),
+          summary('fresh', { updatedAt: 150 })
+        ]
+      }),
+      loadOne
+    })
+    const filtered = await search({
+      projectIds: ['p'],
+      query: 'needle',
+      updatedAfter: 100,
+      limit: 10
+    })
+    expect(loadOne.mock.calls.map(([request]) => request.sessionId).sort()).toEqual([
+      'boundary',
+      'fresh'
+    ])
+    expect(filtered).toMatchObject({ totalCount: 3, isComplete: true })
+    expect(filtered.items.map((item) => item.messageId).sort()).toEqual([
+      'exact',
+      'fallback',
+      'fresh-hit'
+    ])
+    expect(filtered.items.every((item) => item.createdAt >= 100)).toBe(true)
+    const unfiltered = await search({ projectIds: ['p'], query: 'needle', limit: 10 })
+    expect(unfiltered.totalCount).toBe(5)
+  })
+  it('reloads only the session whose streaming revision changed', async () => {
+    let revisionA = 1
+    let updatedAtA = 10
+    let contentA = 'needle first'
+    const loadOne = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+      if (sessionId === 'a')
+        return session('a', {
+          revision: revisionA,
+          updatedAt: updatedAtA,
+          messages: [{ id: 'a-msg', role: 'user', content: contentA, createdAt: updatedAtA }]
+        })
+      return session('b', {
+        updatedAt: 20,
+        messages: [{ id: 'b-msg', role: 'user', content: 'needle b', createdAt: 20 }]
+      })
+    })
+    const search = createMessageSearch({
+      list: async () => ({
+        sessions: [
+          summary('a', { revision: revisionA, updatedAt: updatedAtA }),
+          summary('b', { updatedAt: 20 })
+        ]
+      }),
+      loadOne
+    })
+    const request = { projectIds: ['p'], query: 'needle', limit: 10 }
+    const first = await search(request)
+    expect(first.items.map((item) => item.messageId).sort()).toEqual(['a-msg', 'b-msg'])
+    expect(loadOne).toHaveBeenCalledTimes(2)
+    revisionA = 2
+    updatedAtA = 30
+    contentA = 'needle updated'
+    const second = await search(request)
+    expect(loadOne).toHaveBeenCalledTimes(3)
+    expect(loadOne.mock.calls.at(-1)![0]).toEqual({ projectId: 'p', sessionId: 'a' })
+    expect(second.items.find((item) => item.messageId === 'a-msg')?.content).toBe('needle updated')
+    expect(loadOne.mock.calls.filter(([request]) => request.sessionId === 'b')).toHaveLength(1)
+    revisionA = 3
+    updatedAtA = 40
+    contentA = 'no longer matches'
+    const third = await search(request)
+    expect(third.items.map((item) => item.messageId)).toEqual(['b-msg'])
+    expect(third.totalCount).toBe(1)
+    expect(loadOne).toHaveBeenCalledTimes(4)
+    expect(loadOne.mock.calls.filter(([request]) => request.sessionId === 'b')).toHaveLength(1)
+  })
+  it('pages after a streaming update without reloading unchanged sessions', async () => {
+    let revisionB = 1
+    let updatedAtB = 20
+    let contentB1 = 'needle b1'
+    const loadOne = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+      if (sessionId === 'a')
+        return session('a', {
+          updatedAt: 30,
+          messages: [
+            { id: 'a-1', role: 'user', content: 'needle a1', createdAt: 10 },
+            { id: 'a-2', role: 'user', content: 'needle a2', createdAt: 30 }
+          ]
+        })
+      return session('b', {
+        revision: revisionB,
+        updatedAt: updatedAtB,
+        messages: [
+          { id: 'b-1', role: 'user', content: contentB1, createdAt: 15 },
+          { id: 'b-2', role: 'user', content: 'needle b2', createdAt: 20 }
+        ]
+      })
+    })
+    const search = createMessageSearch({
+      list: async () => ({
+        sessions: [
+          summary('a', { updatedAt: 30 }),
+          summary('b', { revision: revisionB, updatedAt: updatedAtB })
+        ]
+      }),
+      loadOne
+    })
+    const request = { projectIds: ['p'], query: 'needle', limit: 2 }
+    const first = await search(request)
+    expect(first.items.map((item) => item.messageId)).toEqual(['a-2', 'b-2'])
+    expect(first.nextCursor).toEqual(expect.any(String))
+    expect(loadOne).toHaveBeenCalledTimes(2)
+    revisionB = 2
+    updatedAtB = 25
+    contentB1 = 'needle b1 streamed'
+    const second = await search({ ...request, cursor: first.nextCursor })
+    expect(second.items).toMatchObject([
+      { messageId: 'b-1', content: 'needle b1 streamed' },
+      { messageId: 'a-1' }
+    ])
+    expect(second.nextCursor).toBeUndefined()
+    expect(second.totalCount).toBe(4)
+    expect(loadOne).toHaveBeenCalledTimes(3)
+    expect(loadOne.mock.calls.at(-1)![0]).toEqual({ projectId: 'p', sessionId: 'b' })
+    expect(loadOne.mock.calls.filter(([request]) => request.sessionId === 'a')).toHaveLength(1)
+  })
   it('starts a fresh scan when an in-flight query is revisited after cancellation', async () => {
     const catalog = { sessions: [summary('s')] }
     let releaseRead!: () => void

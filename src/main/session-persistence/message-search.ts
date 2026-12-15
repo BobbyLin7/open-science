@@ -47,10 +47,62 @@ type SearchSnapshot = {
   ranks: Map<MessageSearchItem, number>
   isComplete: boolean
 }
+type SessionHit = { item: MessageSearchItem; rank: number }
+type CachedSessionHits = { version: string; hits: SessionHit[] }
 type ClientSearch = {
   query: string
   generation: number
+  sessions: Map<string, CachedSessionHits>
   cache?: { key: string; generation: number; page: Promise<SearchSnapshot> }
+}
+
+const sessionVersion = (summary: SessionSummary): string =>
+  JSON.stringify([summary.revision, summary.updatedAt, summary.title, summary.number])
+
+const collectSessionHits = (
+  session: PersistedChatSession,
+  summary: SessionSummary,
+  request: MessageSearchRequest
+): SessionHit[] => {
+  const turnHits = new Map<string, SessionHit>()
+  for (const message of session.messages) {
+    if (isHiddenControlMessage(message) || !message.content?.trim()) continue
+    const createdAt = message.createdAt ?? summary.updatedAt
+    if (request.role && message.role !== request.role) continue
+    if (request.updatedAfter !== undefined && createdAt < request.updatedAfter) continue
+    const matches = findSearchMatches(message.content, request.query, 3)
+    const hit = matches[0]
+    if (request.query.trim() && !hit) continue
+    // Only an explicit turn link can combine fragments. Keep the winning Message's
+    // identity and content together so previews still jump to the actual match.
+    const turnKey =
+      message.role === 'agent' && message.responseToMessageId
+        ? `turn:${message.responseToMessageId}`
+        : `message:${message.id}`
+    const previous = turnHits.get(turnKey)
+    const rank = matches.length
+    if (
+      previous &&
+      (previous.rank > rank || (previous.rank === rank && previous.item.createdAt > createdAt))
+    )
+      continue
+    const start = Math.max(0, (hit?.start ?? 0) - 4000)
+    const content = message.content.slice(start, Math.max(hit?.end ?? 0, start) + 4000)
+    const item: MessageSearchItem = {
+      projectId: summary.projectId,
+      sessionId: summary.id,
+      sessionTitle: summary.title,
+      sessionNumber: summary.number,
+      messageId: message.id,
+      role: message.role,
+      title: message.content.trim().slice(0, 240).split(/\r?\n/, 1)[0],
+      content,
+      ...(content.length < message.content.length ? { contentTruncated: true } : {}),
+      createdAt
+    }
+    turnHits.set(turnKey, { item, rank })
+  }
+  return [...turnHits.values()]
 }
 
 export const createMessageSearch = (backend: SearchBackend) => {
@@ -69,13 +121,18 @@ export const createMessageSearch = (backend: SearchBackend) => {
       request.sort
     ])
     const clientKey = request.clientId ? `client:${request.clientId}` : `query:${queryKey}`
-    const client = clients.get(clientKey) ?? { query: '', generation: 0 }
+    const client = clients.get(clientKey) ?? {
+      query: '',
+      generation: 0,
+      sessions: new Map()
+    }
     clients.delete(clientKey)
     clients.set(clientKey, client)
     if (clients.size > 32) clients.delete(clients.keys().next().value!)
     if (queryKey !== client.query) {
       client.query = queryKey
       client.generation++
+      client.sessions = new Map()
     }
     const requestGeneration = client.generation
     const cursor = request.cursor
@@ -93,7 +150,13 @@ export const createMessageSearch = (backend: SearchBackend) => {
       diagnostics?.isComplete !== false &&
       diagnostics?.isProjectDeletionRecoveryComplete !== false
     const sessions = all
-      .filter((s) => projects.has(s.projectId) && s.archivedAt === undefined && !excluded.has(s.id))
+      .filter(
+        (s) =>
+          projects.has(s.projectId) &&
+          s.archivedAt === undefined &&
+          !excluded.has(s.id) &&
+          (request.updatedAfter === undefined || s.updatedAt >= request.updatedAfter)
+      )
       .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
     const key = JSON.stringify([
       request.query.trim(),
@@ -101,6 +164,8 @@ export const createMessageSearch = (backend: SearchBackend) => {
       sessions.map((s) => [s.projectId, s.id, s.revision, s.updatedAt])
     ])
     if (client.cache?.key !== key || client.cache.generation !== requestGeneration) {
+      if (!catalogComplete) client.sessions = new Map()
+      const sessionCache = catalogComplete ? client.sessions : new Map<string, CachedSessionHits>()
       const page = scanning
         .catch(() => undefined)
         .then(async () => {
@@ -112,67 +177,35 @@ export const createMessageSearch = (backend: SearchBackend) => {
             Array.from({ length: Math.min(4, sessions.length) }, async () => {
               while (next < sessions.length && requestGeneration === client.generation) {
                 const summary = sessions[next++]!
-                try {
-                  const session = await backend.loadOne({
-                    projectId: summary.projectId,
-                    sessionId: summary.id
-                  })
-                  if (!session) {
+                const cacheKey = `${summary.projectId}\0${summary.id}`
+                const version = sessionVersion(summary)
+                const cached = sessionCache.get(cacheKey)
+                let hits: SessionHit[]
+                if (cached?.version === version) {
+                  hits = cached.hits
+                } else {
+                  try {
+                    const session = await backend.loadOne({
+                      projectId: summary.projectId,
+                      sessionId: summary.id
+                    })
+                    if (!session) {
+                      isComplete = false
+                      continue
+                    }
+                    hits =
+                      session.archivedAt !== undefined
+                        ? []
+                        : collectSessionHits(session, summary, request)
+                    sessionCache.set(cacheKey, { version, hits })
+                  } catch {
                     isComplete = false
                     continue
                   }
-                  if (session.archivedAt !== undefined) continue
-                  const turnHits = new Map<string, { item: MessageSearchItem; rank: number }>()
-                  for (const message of session.messages) {
-                    if (isHiddenControlMessage(message) || !message.content?.trim()) continue
-                    const createdAt = message.createdAt ?? summary.updatedAt
-                    if (request.role && message.role !== request.role) continue
-                    if (request.updatedAfter !== undefined && createdAt < request.updatedAfter)
-                      continue
-                    const matches = findSearchMatches(message.content, request.query, 3)
-                    const hit = matches[0]
-                    if (request.query.trim() && !hit) continue
-                    // Only an explicit turn link can combine fragments. Keep the winning Message's
-                    // identity and content together so previews still jump to the actual match.
-                    const turnKey =
-                      message.role === 'agent' && message.responseToMessageId
-                        ? `turn:${message.responseToMessageId}`
-                        : `message:${message.id}`
-                    const previous = turnHits.get(turnKey)
-                    const rank = matches.length
-                    if (
-                      previous &&
-                      (previous.rank > rank ||
-                        (previous.rank === rank && previous.item.createdAt > createdAt))
-                    )
-                      continue
-                    const start = Math.max(0, (hit?.start ?? 0) - 4000)
-                    const content = message.content.slice(
-                      start,
-                      Math.max(hit?.end ?? 0, start) + 4000
-                    )
-                    const item: MessageSearchItem = {
-                      projectId: summary.projectId,
-                      sessionId: summary.id,
-                      sessionTitle: summary.title,
-                      sessionNumber: summary.number,
-                      messageId: message.id,
-                      role: message.role,
-                      title: message.content.trim().slice(0, 240).split(/\r?\n/, 1)[0],
-                      content,
-                      ...(content.length < message.content.length
-                        ? { contentTruncated: true }
-                        : {}),
-                      createdAt
-                    }
-                    turnHits.set(turnKey, { item, rank })
-                  }
-                  for (const { item, rank } of turnHits.values()) {
-                    items.push(item)
-                    if (request.sort === 'relevance') ranks.set(item, rank)
-                  }
-                } catch {
-                  isComplete = false
+                }
+                for (const { item, rank } of hits) {
+                  items.push(item)
+                  if (request.sort === 'relevance') ranks.set(item, rank)
                 }
               }
             })
